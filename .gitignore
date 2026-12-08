@@ -31,3 +31,5 @@ lerna-debug.log*
 # trigger.dev
 .trigger
 dist/
+.vercel
+.env*
