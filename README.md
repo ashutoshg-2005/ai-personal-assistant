@@ -73,16 +73,47 @@ flowchart LR
 ```
 
 1. Telegram sends each message (and each button tap) to the Hono server (`src/telegram-webhook.ts`). It checks the webhook secret, ignores group chats and runs the sender through the gate (`src/channel-gate.ts`).
-2. An unknown sender gets a sign-in link from `link-channel-account` (`src/trigger/link-account.ts`, `/device` page in `src/device-page.tsx`, auth in `src/auth.ts`). Linked users go to the agent.
+2. An unknown sender gets a sign-in link from `link-channel-account` (`src/trigger/link-account.ts`, `/device` page in `src/device-page.ts`, auth in `src/auth.ts`). Linked users go to the agent.
 3. Each turn (`src/trigger/channel-agent.ts`) streams a reply with the web tools, the sandbox tools, the calendar tools (`src/trigger/calendar-tools.ts`) and the reminder tool (`src/trigger/reminders.ts`).
 4. To add an event the agent calls `proposeCalendarEvent`, which has no code behind it: the turn pauses and Telegram shows Approve / Cancel. Only after Approve does `createApprovedCalendarEvent` insert the event, using the details from the approved proposal, never from the model's own text.
 5. A reminder is a delayed Trigger.dev run that wakes the same chat at the chosen time.
 
-## Getting started
+## Using the bot
 
-You need Node.js 20.12+ and an account with [Neon](https://neon.tech), [Trigger.dev](https://trigger.dev), [Daytona](https://daytona.io) and [Firecrawl](https://firecrawl.dev), a Google OAuth client, plus a Telegram bot from [@BotFather](https://t.me/BotFather). [Linq](https://linqapp.com) (for iMessage) and [Sentry](https://sentry.io) are optional.
+The live bot is **Personal Ai assistant** on Telegram: [@lummen_runner_bot](https://t.me/lummen_runner_bot). It's private: only the Google accounts in `ALLOWED_EMAILS` can sign in, so anyone else just gets a sign-in link that won't let them through. To have your own, deploy a copy with the steps below.
 
-**1. Clone and install**
+1. Open a private chat with the bot and send any message.
+2. It replies with a sign-in link. Open it, sign in with Google, allow calendar access and tap **Approve**.
+3. Chat normally. Some things to try:
+   - "What are the best-rated ramen places near Dubai Marina?"
+   - "Download this page as a PDF and send it to me: https://..."
+   - "What's on my calendar tomorrow?"
+   - "Set up a call with alex@example.com on Friday at 4pm for 30 minutes" (it shows the details with **Approve** / **Cancel**; nothing is added until you approve)
+   - "Remind me in 2 hours to call mom"
+
+If the bot says calendar access isn't connected, open the link it sends (`/device/google`), sign in again and allow calendar access.
+
+## Run your own copy
+
+### What you need
+
+All of these have a free tier that is enough for personal use:
+
+| Service | What to get |
+| --- | --- |
+| [Telegram @BotFather](https://t.me/BotFather) | `/newbot` gives you the bot token |
+| [Google AI Studio](https://aistudio.google.com/apikey) | A Gemini API key |
+| [Google Cloud console](https://console.cloud.google.com) | An OAuth client for sign-in and the calendar (steps below) |
+| [Neon](https://neon.tech) | A Postgres database: the pooled and the direct connection strings |
+| [Trigger.dev](https://trigger.dev) | A project: its ref (`proj_...`) and the dev and prod secret keys |
+| [Daytona](https://daytona.io) | An API key |
+| [Firecrawl](https://firecrawl.dev) | An API key |
+| [Vercel](https://vercel.com) | A Hobby account, for the deployed server |
+| [ngrok](https://ngrok.com) or cloudflared | A public URL for local development |
+
+Plus Node.js 20.12 or newer. [Linq](https://linqapp.com) (iMessage) and [Sentry](https://sentry.io) are optional.
+
+### 1. Clone and install
 
 ```bash
 git clone https://github.com/ashutoshg-2005/ai-personal-assistant.git
@@ -90,7 +121,30 @@ cd ai-personal-assistant
 npm install
 ```
 
-**2. Create `.env`**
+### 2. Set up Google sign-in and the calendar
+
+In the [Google Cloud console](https://console.cloud.google.com), in one project:
+
+1. **APIs & Services → Library**: enable the **Google Calendar API**.
+2. **Google Auth Platform → Branding / Audience**: create the consent screen as **External**, leave it in **Testing**, and add every Google account that will use the bot under **Test users**. Without this Google shows "Access blocked" for the calendar permission.
+3. **Data access**: add the scope `https://www.googleapis.com/auth/calendar.events`.
+4. **Clients → Create client → Web application**. Add these **Authorised redirect URIs**:
+   - `http://localhost:3000/api/auth/callback/google`
+   - `https://<your-ngrok-domain>/api/auth/callback/google`
+   - `https://<your-vercel-domain>/api/auth/callback/google` (add it once you have the domain)
+5. Copy the client ID and secret into `.env`.
+
+### 3. Create the Trigger.dev webhook endpoints
+
+The `telegram` and `linq` webhook endpoints are declared in the code, so they appear in the Trigger.dev dashboard under **Webhooks** after the first `npx trigger.dev@4.8.3 dev` (development) or `deploy` (production). For each environment:
+
+1. Open the **telegram** endpoint and copy its URL into `TRIGGER_TELEGRAM_WEBHOOK_URL`.
+2. Its signing secret starts as "Needs secret": generate one there and copy it into `TRIGGER_TELEGRAM_WEBHOOK_SECRET`.
+3. Do the same for **linq** only if you use iMessage.
+
+Development and production have different endpoint URLs and secrets.
+
+### 4. Create `.env`
 
 ```bash
 # Better Auth: a random secret (openssl rand -base64 32) and the server's public URL
@@ -98,7 +152,7 @@ npm install
 BETTER_AUTH_SECRET=
 BETTER_AUTH_URL=
 
-# Google OAuth client (Web). Redirect URI: <BETTER_AUTH_URL>/api/auth/callback/google
+# Google OAuth client from step 2
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 
@@ -109,22 +163,21 @@ ALLOWED_EMAILS=
 DATABASE_URL=
 DATABASE_URL_UNPOOLED=
 
-# Gemini API key from aistudio.google.com (free tier). Optional: GEMINI_MODEL (default gemini-3.5-flash-lite)
+# Gemini API key (free tier). Optional: GEMINI_MODEL (default gemini-3.5-flash-lite)
 # and GEMINI_THINKING (minimal, low, medium or high; default minimal, the fastest)
 GOOGLE_GENERATIVE_AI_API_KEY=
 GEMINI_MODEL=
 GEMINI_THINKING=
 
-# Trigger.dev: the development key and the project ref
+# Trigger.dev: the DEVELOPMENT secret key and the project ref
 TRIGGER_SECRET_KEY=
 TRIGGER_PROJECT_REF=
 
-# Telegram: the bot token, and a secret you choose for Telegram -> server
+# Telegram: the bot token, and any random string you choose (Telegram -> server)
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_WEBHOOK_SECRET=
 
-# Trigger.dev webhook endpoints: URL and generated secret of the
-# `telegram` and `linq` endpoints, shown in the Trigger.dev dashboard
+# Trigger.dev webhook endpoints from step 3 (development values)
 TRIGGER_TELEGRAM_WEBHOOK_URL=
 TRIGGER_TELEGRAM_WEBHOOK_SECRET=
 TRIGGER_LINQ_WEBHOOK_URL=
@@ -147,59 +200,50 @@ SENTRY_PROJECT=
 SENTRY_AUTH_TOKEN=
 ```
 
-**3. Push the schema and run**
-
-Use a fresh Neon database.
+### 5. Create the tables and run locally
 
 ```bash
-npm run db:push            # create the tables
-npm run dev                # terminal 1: Hono server on http://localhost:3000
-npx trigger.dev@4.8.3 dev  # terminal 2: Trigger.dev tasks
+npm run db:push                               # create the tables (no migrations)
+npm run dev                                   # terminal 1: server on http://localhost:3000
+npx trigger.dev@4.8.3 dev --env-file .env     # terminal 2: the tasks
+ngrok http 3000 --url=<your-ngrok-domain>     # terminal 3: public URL
 ```
 
-**4. Point Telegram at the server**
-
-Telegram needs a public URL, so expose port 3000 with a tunnel like ngrok or cloudflared and register it:
+### 6. Point Telegram at your server
 
 ```bash
 curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
-  -d "url=https://<your-tunnel>/telegram/webhook" \
+  -d "url=https://<your-ngrok-domain>/telegram/webhook" \
   -d "secret_token=$TELEGRAM_WEBHOOK_SECRET" \
   -d 'allowed_updates=["message","callback_query"]'
 ```
 
-`callback_query` delivers taps on the Approve and Cancel buttons the bot shows before adding a calendar event.
+`callback_query` delivers the taps on the **Approve** / **Cancel** buttons. Check it with `https://api.telegram.org/bot<token>/getWebhookInfo`.
 
-For iMessage, set `https://<your-tunnel>/linq/webhook` as the `message.received` webhook in Linq.
+For iMessage, set `https://<your-ngrok-domain>/linq/webhook` as the `message.received` webhook in Linq.
 
-Send your bot a message, open the sign in link, sign in with Google, approve, and start chatting.
+Now message your bot and follow [Using the bot](#using-the-bot).
 
-**5. Calendar (optional)**
+## Deploy
 
-Enable the Google Calendar API in the same Google Cloud project as your OAuth client. Sign-in asks for calendar access; a chat that was linked before can grant it at `/device/google`. The bot can then check your calendar, propose meetings (added only after you tap Approve, with invites emailed) and set reminders.
+The tasks run on Trigger.dev and the server on Vercel.
 
-## Deployment
-
-The tasks run on Trigger.dev and the server runs on Vercel. Deploy the tasks first, because the server needs the URLs of their webhook endpoints.
-
-**1. Deploy the tasks to Trigger.dev**
+**1. Deploy the tasks**
 
 ```bash
-npx trigger.dev@4.8.3 deploy
+npx trigger.dev@4.8.3 deploy --env-file .env
 ```
 
-**2. Give the tasks their variables**
-
-Add these to the production environment of your project in Trigger.dev:
+**2. Add the tasks' production variables** in Trigger.dev → your project → **Production → Environment Variables**:
 
 ```bash
 DATABASE_URL=
-BETTER_AUTH_URL=   # your Vercel domain
-# Same values as on Vercel: the calendar tools refresh Google tokens through Better Auth
-BETTER_AUTH_SECRET=
+BETTER_AUTH_URL=          # https://<your-vercel-domain>
+BETTER_AUTH_SECRET=       # same as Vercel: the calendar tools refresh Google tokens through Better Auth
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 GOOGLE_GENERATIVE_AI_API_KEY=
+GEMINI_MODEL=             # optional
 TELEGRAM_BOT_TOKEN=
 DAYTONA_API_KEY=
 FIRECRAWL_API_KEY=
@@ -209,17 +253,35 @@ LINQ_API_V3_API_KEY=
 TRIGGER_SENTRY_DSN=
 ```
 
+Then set up the **production** webhook endpoints as in step 3.
+
 **3. Deploy the server to Vercel**
 
 ```bash
 npx vercel link
-npx vercel env add <NAME> production   # once per variable from .env
+npx vercel env add <NAME> production   # once per variable
 npx vercel --prod
 ```
 
-Add every variable from `.env` except `DATABASE_URL_UNPOOLED`, with `BETTER_AUTH_URL` set to the Vercel domain, and add that domain's `/api/auth/callback/google` to the Google OAuth client. Use your Trigger.dev **production** secret key for `TRIGGER_SECRET_KEY`, and take the `TRIGGER_*_WEBHOOK_*` values from the production `telegram` and `linq` endpoints in Trigger.dev.
+Add every variable from `.env` except `DATABASE_URL_UNPOOLED`, with these production values:
 
-**4. Register the production webhooks**
+- `BETTER_AUTH_URL`: your Vercel domain
+- `TRIGGER_SECRET_KEY`: the Trigger.dev **production** secret key (`tr_prod_...`), never the dev one
+- `TRIGGER_TELEGRAM_WEBHOOK_URL` / `_SECRET`: from the production `telegram` endpoint
 
-Run the `setWebhook` call from Getting started again with your Vercel domain, and update the webhook URL in Linq.
+Add `https://<your-vercel-domain>/api/auth/callback/google` to the Google OAuth client. Once the repo is connected to Vercel, every push to `main` redeploys the server; the tasks still deploy with `npx trigger.dev@4.8.3 deploy`.
 
+**4. Point Telegram at Vercel**
+
+Run the `setWebhook` call from step 6 with `url=https://<your-vercel-domain>/telegram/webhook`. Your local setup stops receiving messages until you point it back at ngrok.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| No reply at all | `getWebhookInfo` shows the last error. Check the webhook URL, `TELEGRAM_WEBHOOK_SECRET`, and that the Trigger.dev endpoint secret matches `TRIGGER_TELEGRAM_WEBHOOK_SECRET` |
+| "Sorry, something went wrong" | Read the failed run in the Trigger.dev dashboard. A 503 from Gemini means the model is overloaded: set `GEMINI_MODEL` to another model |
+| "Access blocked" when signing in | Add the account as a **Test user** on the Google consent screen |
+| Calendar "isn't connected" | Open `/device/google`, sign in again and allow calendar access |
+| Production replies don't arrive | `TRIGGER_SECRET_KEY` on Vercel must be the production key, and the production tasks need their own env vars |
+| Slow replies | Keep `GEMINI_THINKING=minimal` and a flash-lite model |
