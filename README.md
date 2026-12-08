@@ -167,13 +167,15 @@ SENTRY_AUTH_TOKEN=
 
 **3. Push the schema and run**
 
+Use a fresh database. Upgrading a deployment that used Clerk is not supported: `channel_identifiers` now references Better Auth users, so empty that table first and have everyone link again.
+
 ```bash
 npm run db:push            # create the tables
 npm run dev                # terminal 1: Hono server on http://localhost:3000
 npx trigger.dev@4.8.3 dev  # terminal 2: Trigger.dev tasks
 ```
 
-**5. Point Telegram at the server**
+**4. Point Telegram at the server**
 
 Telegram needs a public URL, so expose port 3000 with a tunnel like ngrok or cloudflared and register it:
 
