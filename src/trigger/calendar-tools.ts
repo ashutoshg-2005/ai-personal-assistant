@@ -11,7 +11,6 @@ import { ToolInputError } from "./computer-tools.js";
 // Google Calendar for the chat's user, through the Google account they signed in with. Reading is
 // free to do; creating an event (which emails invites) only happens after the user taps Approve
 
-const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 const API = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 
 const userIdOfChat = () => {
@@ -20,18 +19,21 @@ const userIdOfChat = () => {
   return userId;
 };
 
-// Better Auth keeps the Google tokens and refreshes the access token when it has expired
+const notConnected = () =>
+  new ToolInputError(
+    `Calendar access isn't connected yet. Ask the user to open ${process.env.BETTER_AUTH_URL}/device/google, sign in with Google and allow calendar access, then try again.`
+  );
+
+// Better Auth keeps the Google tokens and refreshes the access token when it has expired. The
+// account's stored scope list isn't checked: signing in again refreshes the tokens but not that
+// list, so Google's own answer is what says whether calendar access was granted
 const googleToken = async (userId: string) => {
   const [row] = await db
-    .select({ id: account.id, scope: account.scope })
+    .select({ id: account.id })
     .from(account)
     .where(and(eq(account.userId, userId), eq(account.providerId, "google")))
     .limit(1);
-  if (!row?.scope?.includes(CALENDAR_SCOPE)) {
-    throw new ToolInputError(
-      `Calendar access isn't connected yet. Ask the user to open ${process.env.BETTER_AUTH_URL}/device/google, sign in with Google and allow calendar access, then try again.`
-    );
-  }
+  if (!row) throw notConnected();
   const { accessToken } = await auth.api.getAccessToken({ body: { accountId: row.id, userId } });
   return accessToken;
 };
@@ -44,6 +46,8 @@ const calendarFetch = async (userId: string, url: string, init?: RequestInit) =>
       "Content-Type": "application/json",
     },
   });
+  // 403 here is a token without calendar access (the user signed in before it was requested)
+  if (res.status === 401 || res.status === 403) throw notConnected();
   return res;
 };
 
