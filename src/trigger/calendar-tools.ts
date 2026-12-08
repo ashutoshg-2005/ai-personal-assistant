@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { logger } from "@trigger.dev/sdk";
 import { chat, type ChannelRunSurface } from "@trigger.dev/sdk/ai";
 import { tool, type ModelMessage } from "ai";
 import { and, eq } from "drizzle-orm";
@@ -102,24 +103,56 @@ export const describeProposal = (toolName: string, input: unknown) => {
 
 // The approved proposal with this id, read from the conversation itself. Tool results only come from
 // the runtime (the user's tap), never from text the model or a web page wrote
-const approvedProposal = (messages: ModelMessage[], approvalId: string): Proposal | null => {
-  let proposal: unknown;
-  let approved = false;
+// The tool output can arrive raw, wrapped as { type: "json", value }, or as JSON text
+const isApproved = (output: unknown): boolean => {
+  if (typeof output === "string") {
+    try {
+      return isApproved(JSON.parse(output));
+    } catch {
+      return false;
+    }
+  }
+  const o = output as { type?: string; value?: unknown; approved?: unknown } | null;
+  if (o?.approved === true) return true;
+  return o?.type === "json" || o?.type === "text" ? isApproved(o.value) : false;
+};
+
+// The approved proposal with this id, or else the latest approved one: the model doesn't always pass
+// the exact id back. Either way it is a proposal the user tapped Approve on
+const approvedProposal = (messages: ModelMessage[], approvalId?: string) => {
+  const proposals = new Map<string, unknown>();
+  const approved: string[] = [];
   for (const message of messages) {
     if (typeof message.content === "string") continue;
     for (const part of message.content) {
-      if (part.type === "tool-call" && part.toolCallId === approvalId) {
-        if (part.toolName === "proposeCalendarEvent") proposal = part.input;
+      if (part.type === "tool-call" && part.toolName === "proposeCalendarEvent") {
+        proposals.set(part.toolCallId, part.input);
       }
-      if (part.type === "tool-result" && part.toolCallId === approvalId) {
-        const output = part.output as { type?: string; value?: unknown };
-        const value = (output?.type === "json" ? output.value : output) as { approved?: unknown };
-        approved = value?.approved === true;
-      }
+      if (part.type === "tool-result" && isApproved(part.output)) approved.push(part.toolCallId);
     }
   }
-  const parsed = proposalSchema.safeParse(proposal);
-  return approved && parsed.success ? parsed.data : null;
+  const ids = approved.filter((id) => proposals.has(id));
+  const id = approvalId && ids.includes(approvalId) ? approvalId : ids.at(-1);
+  const parsed = id ? proposalSchema.safeParse(proposals.get(id)) : null;
+  if (!id || !parsed?.success) {
+    logger.warn("No approved calendar proposal found", {
+      approvalId,
+      parts: messages.flatMap((m) =>
+        typeof m.content === "string"
+          ? []
+          : m.content
+              .filter((p) => p.type === "tool-call" || p.type === "tool-result")
+              .map((p) => ({
+                type: p.type,
+                toolName: "toolName" in p ? p.toolName : undefined,
+                toolCallId: "toolCallId" in p ? p.toolCallId : undefined,
+                output: p.type === "tool-result" ? JSON.stringify(p.output).slice(0, 200) : undefined,
+              }))
+      ),
+    });
+    return null;
+  }
+  return { id, proposal: parsed.data };
 };
 
 export const calendarTools = {
@@ -171,25 +204,26 @@ export const calendarTools = {
   // tap comes back as { approved: boolean }
   proposeCalendarEvent: tool({
     description:
-      "Ask the user to approve a new calendar event (with invites, if attendees are given). Shows them the details with Approve and Cancel buttons. Wait for the answer; if approved, call createApprovedCalendarEvent with this call's id.",
+      "Ask the user to approve a new calendar event (with invites, if attendees are given). Shows them the details with Approve and Cancel buttons. Wait for the answer; if approved, call createApprovedCalendarEvent.",
     inputSchema: proposalSchema,
     outputSchema: z.object({ approved: z.boolean() }),
   }),
 
   createApprovedCalendarEvent: tool({
     description:
-      "Create the calendar event from a proposeCalendarEvent call the user approved. Pass that call's toolCallId as approvalId.",
-    inputSchema: z.object({ approvalId: z.string() }),
+      "Create the calendar event the user just approved with the Approve button. Call it right after the approval; approvalId is optional.",
+    inputSchema: z.object({ approvalId: z.string().optional() }),
     execute: async ({ approvalId }, { messages }) => {
       const userId = userIdOfChat();
-      const proposal = approvedProposal(messages, approvalId);
-      if (!proposal) {
+      const found = approvedProposal(messages, approvalId);
+      if (!found) {
         throw new ToolInputError(
-          "No approved proposal with that id. Call proposeCalendarEvent and wait for the user to approve it."
+          "No approved proposal found in this conversation. Tell the user the event wasn't added; don't propose it again unless they ask."
         );
       }
+      const { proposal } = found;
       // Same approval, same event id: a repeated call can't create a second event
-      const id = createHash("sha256").update(`${userId}:${approvalId}`).digest("hex").slice(0, 40);
+      const id = createHash("sha256").update(`${userId}:${found.id}`).digest("hex").slice(0, 40);
       const event = (time: string) => ({ dateTime: time, timeZone: proposal.timeZone });
       const res = await calendarFetch(userId, `${API}?sendUpdates=all`, {
         method: "POST",
@@ -216,7 +250,7 @@ export const calendarToolsInstructions = `
 
 You can read and add to the user's Google Calendar.
 - To plan a meeting, check their calendar with listCalendarEvents first, then suggest a time that is free.
-- Never add an event without approval: call proposeCalendarEvent with the full details and stop. The user sees the details with Approve and Cancel buttons. If they approve, call createApprovedCalendarEvent with that call's id and confirm in one line. If they cancel, say so and ask what to change.
+- Never add an event without approval: call proposeCalendarEvent with the full details and stop. The user sees the details with Approve and Cancel buttons. If they approve, call createApprovedCalendarEvent right away and confirm in one line with the link. If they cancel, say so and ask what to change.
 - Use the calendar's time zone for times, unless the user says otherwise.
 - If calendar access isn't connected, send the user the link from the error and ask them to try again after.
 `.trim();
