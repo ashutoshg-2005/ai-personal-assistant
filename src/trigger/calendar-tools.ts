@@ -62,6 +62,12 @@ const proposalSchema = z.object({
 type Proposal = z.infer<typeof proposalSchema>;
 
 const formatTime = (iso: string, timeZone?: string) => {
+  // Without a zone, show the time exactly as it will be sent, with its offset, rather than
+  // converting to the worker's own zone (which would show a different clock time)
+  if (!timeZone) {
+    const offset = /(Z|[+-]\d\d:\d\d)$/.exec(iso)?.[1] ?? "";
+    return `${iso.slice(0, 16).replace("T", " ")} (UTC${offset === "Z" ? "" : offset})`;
+  }
   try {
     return new Date(iso).toLocaleString("en-GB", {
       timeZone,
