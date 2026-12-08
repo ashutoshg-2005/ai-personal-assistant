@@ -4,66 +4,47 @@
 
 # Personal AI Assistant
 
-### The open source personal AI assistant you can text
+### My own AI assistant that I text on Telegram
 
-Message it on Telegram or iMessage and it searches the web, works on a computer of its own and sends files back to you.
-
-[![Watch the full tutorial on YouTube](https://img.shields.io/badge/Watch_the_full_tutorial-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=5B1FGk3CMyg)
-
-[![Trigger.dev](https://img.shields.io/badge/Trigger.dev-121317?style=for-the-badge&labelColor=121317&color=41FF54)](https://cwa.run/trigger-2)
-[![Greptile](https://img.shields.io/badge/Greptile-0B0B0B?style=for-the-badge)](https://cwa.run/greptile)
-[![Neon](https://img.shields.io/badge/Neon-00E599?style=for-the-badge&logo=neon&logoColor=black)](https://cwa.run/neon-1)
-[![Firecrawl](https://img.shields.io/badge/Firecrawl-FF4C00?style=for-the-badge)](https://cwa.run/firecrawl)
-[![Better Auth](https://img.shields.io/badge/Better_Auth-000000?style=for-the-badge)](https://www.better-auth.com)
-[![Sentry](https://img.shields.io/badge/Sentry-362D59?style=for-the-badge&logo=sentry&logoColor=white)](https://cwa.run/sentry)
-[![Vercel](https://img.shields.io/badge/Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://vercel.com)
+It searches the web, runs code on a computer of its own, checks my Google Calendar, books meetings after I approve them and reminds me of things later.
 
 </div>
 
-An assistant works best when it lives where you already are. You text it the way you text a friend, and it texts back when the job is done.
+This is a personal project that runs entirely on free tiers: Gemini's free API, Trigger.dev, Neon, Vercel Hobby, Daytona and Firecrawl free credits. Only the Google accounts I list can use it.
 
-This project is a working version of that idea. You chat with it over Telegram or iMessage, and behind each message is an agent with live web access and a Linux computer of its own. Sign in, a paid plan and error tracking are already set up, so you start from a working product and change whatever you like.
+## What it can do
 
-## Watch it being built
+- **Chat on Telegram** (iMessage through Linq also works, without the calendar buttons)
+- **Search and read the web** with Firecrawl: search, scrape pages, pull structured data from listings and travel sites
+- **Use a Linux sandbox** (Daytona) with a shell and files that persist between chats; send it a PDF or photo and it can send files and screenshots back
+- **Read your Google Calendar** and find free times
+- **Add events with invites**, but only after you tap **Approve** on the exact details it shows you
+- **Set reminders** ("remind me in 2 hours to call mom") that message you at that time
+- **Show its work live**: a "Working on it" message lists each step while it runs, with a typing indicator
+- **Answer only the latest message**: messages older than two minutes that were never answered are skipped, so a backlog doesn't replay
+- **Sign in once**: the first message gets a Google sign-in link; only emails in `ALLOWED_EMAILS` can create an account
 
-[![I Built a Personal AI Assistant You Can Text (Open Source)](https://img.youtube.com/vi/5B1FGk3CMyg/maxresdefault.jpg)](https://www.youtube.com/watch?v=5B1FGk3CMyg)
+## Stack
 
-## Features
+| Piece | Role |
+| --- | --- |
+| [Trigger.dev](https://trigger.dev) | Runs the chat agent per channel, account linking and delayed reminders |
+| [Gemini API](https://ai.google.dev) | The model (`gemini-3.5-flash-lite` by default, minimal thinking for fast replies) |
+| [Better Auth](https://www.better-auth.com) | Google sign-in through an OAuth device flow; keeps and refreshes Google tokens for the calendar |
+| [Neon](https://neon.tech) | Postgres for users, sessions and linked chats |
+| [Vercel](https://vercel.com) | Hosts the Hono server that receives the webhooks |
+| [Firecrawl](https://firecrawl.dev) | Web search and scraping |
+| [Daytona](https://daytona.io) | One sandbox per user |
+| [Sentry](https://sentry.io) | Optional errors and traces |
 
-- Private chats on Telegram and iMessage, with the same agent behind both
-- Live web search, page reading and structured data from marketplaces, travel sites and listings
-- A Linux sandbox per user with a shell and files that stay between chats and platforms
-- Send it a PDF, photo or document and it can send files and screenshots back
-- The first message gets a sign in link, so every chat belongs to an account
-- Only Google accounts listed in `ALLOWED_EMAILS` can sign up, so strangers can't spend your credits
-- Each chat remembers the conversation without an extra database
-- Long tasks run as background jobs with retries, up to 30 minutes per turn
-- Errors, logs, traces and AI spans from the server and every agent run
-
-## Built with
-
-| Product                                      | What it does here                                                            |
-| -------------------------------------------- | ---------------------------------------------------------------------------- |
-| [**Trigger.dev**](https://cwa.run/trigger-2) | Runs the chat agent, the webhook endpoints it listens on and account linking |
-| [**Greptile**](https://cwa.run/greptile)     | Reviews every change to the security critical code before it ships           |
-| [**Neon**](https://cwa.run/neon-1)           | Serverless Postgres for linked accounts and auth sessions                   |
-| [**Firecrawl**](https://cwa.run/firecrawl)   | Web search, page scraping and structured data sources for the agent          |
-| [**Better Auth**](https://www.better-auth.com) | Google sign in through an OAuth device flow, hosted in the Hono server     |
-| [**Sentry**](https://cwa.run/sentry)         | Errors, logs, traces and AI monitoring from the server and every task run    |
-| [**Vercel**](https://vercel.com)             | Hosts the Hono server that receives the Telegram and iMessage webhooks       |
-| [**Daytona**](https://cwa.run/daytona)       | One cloud sandbox per user with a shell and files                            |
-
-Also uses Hono, AI SDK 7, Drizzle ORM, the Telegram Bot API and [Linq](https://linqapp.com) for iMessage.
+Also Hono, AI SDK 7, Drizzle ORM and the Telegram Bot API.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     U([You]) --> TG[Telegram]
-    U --> IM[iMessage via Linq]
-
     TG -- webhook --> APP
-    IM -- webhook --> APP
 
     subgraph Vercel
         APP[Hono server<br/>verify, gate & Better Auth]
@@ -71,41 +52,40 @@ flowchart LR
 
     APP -- linked accounts --> DB[(Neon Postgres)]
     APP -- forward message --> AGENT
+    APP -- unlinked user --> LINK
 
     subgraph Trigger.dev
-        AGENT[chat agent<br/>per channel]
+        AGENT[chat agent]
         LINK[link-channel-account]
+        REM[deliver-reminder]
     end
 
-    APP -- unlinked user --> LINK
     LINK -- device flow --> APP
     APP -- sign in --> GOOGLE[Google]
-    LINK --> DB
 
-    AGENT -- model --> GEMINI[Gemini API free tier]
+    AGENT -- model --> GEMINI[Gemini]
     AGENT -- search & scrape --> FC[Firecrawl]
-    AGENT -- shell & files --> SANDBOX[Daytona sandbox]
-    AGENT -- reply --> TG
-    AGENT -- reply --> IM
-
-    APP -. errors, traces, logs .-> SENTRY[Sentry]
-    AGENT -. errors, logs, AI spans .-> SENTRY
+    AGENT -- shell & files --> SANDBOX[Daytona]
+    AGENT -- events --> CAL[Google Calendar]
+    AGENT -- schedule --> REM
+    REM -- wake up --> AGENT
+    AGENT -- reply & buttons --> TG
 ```
 
-Every message lands on the Hono server first (`src/telegram-webhook.ts`, `src/linq-webhook.ts`). It checks the secret or signature of the platform, ignores group chats and passes the sender through the channel gate (`src/channel-gate.ts`).
-
-The gate decides who reaches the agent. An unknown sender starts the `link-channel-account` task (`src/trigger/link-account.ts`), which texts them a sign in link to the `/device` page (`src/device-page.tsx`, Better Auth in `src/auth.ts`) and saves the account once they approve it. Only emails in `ALLOWED_EMAILS` can create an account. Linked users are forwarded to the Trigger.dev endpoint of their channel.
-
-Each turn (`src/trigger/channel-agent.ts`) streams a reply with the web tools (`src/trigger/web-tools.ts`) and the computer tools (`src/trigger/computer-tools.ts`) and stops after 40 steps. The sandbox is named after the user, so the same files are there on both platforms.
+1. Telegram sends each message (and each button tap) to the Hono server (`src/telegram-webhook.ts`). It checks the webhook secret, ignores group chats and runs the sender through the gate (`src/channel-gate.ts`).
+2. An unknown sender gets a sign-in link from `link-channel-account` (`src/trigger/link-account.ts`, `/device` page in `src/device-page.tsx`, auth in `src/auth.ts`). Linked users go to the agent.
+3. Each turn (`src/trigger/channel-agent.ts`) streams a reply with the web tools, the sandbox tools, the calendar tools (`src/trigger/calendar-tools.ts`) and the reminder tool (`src/trigger/reminders.ts`).
+4. To add an event the agent calls `proposeCalendarEvent`, which has no code behind it: the turn pauses and Telegram shows Approve / Cancel. Only after Approve does `createApprovedCalendarEvent` insert the event, using the details from the approved proposal, never from the model's own text.
+5. A reminder is a delayed Trigger.dev run that wakes the same chat at the chosen time.
 
 ## Getting started
 
-You need Node.js 20.12+ and an account with [Neon](https://cwa.run/neon-1), [Trigger.dev](https://cwa.run/trigger-2), [Daytona](https://cwa.run/daytona) and [Firecrawl](https://cwa.run/firecrawl), a Google OAuth client, plus a Telegram bot from [@BotFather](https://t.me/BotFather). [Linq](https://linqapp.com) (for iMessage) and [Sentry](https://cwa.run/sentry) are optional.
+You need Node.js 20.12+ and an account with [Neon](https://neon.tech), [Trigger.dev](https://trigger.dev), [Daytona](https://daytona.io) and [Firecrawl](https://firecrawl.dev), a Google OAuth client, plus a Telegram bot from [@BotFather](https://t.me/BotFather). [Linq](https://linqapp.com) (for iMessage) and [Sentry](https://sentry.io) are optional.
 
 **1. Clone and install**
 
 ```bash
-git clone https://github.com/code-with-antonio/ai-personal-assistant.git
+git clone https://github.com/ashutoshg-2005/ai-personal-assistant.git
 cd ai-personal-assistant
 npm install
 ```
@@ -169,7 +149,7 @@ SENTRY_AUTH_TOKEN=
 
 **3. Push the schema and run**
 
-Use a fresh database. Upgrading a deployment that used Clerk is not supported: `channel_identifiers` now references Better Auth users, so empty that table first and have everyone link again.
+Use a fresh Neon database.
 
 ```bash
 npm run db:push            # create the tables
@@ -243,12 +223,3 @@ Add every variable from `.env` except `DATABASE_URL_UNPOOLED`, with `BETTER_AUTH
 
 Run the `setWebhook` call from Getting started again with your Vercel domain, and update the webhook URL in Linq.
 
-## Contributing
-
-Issues and pull requests are welcome. Run `npm run build` before opening one. Changes to webhooks, access gating, account linking, agent tools or secrets get a [Greptile](https://cwa.run/greptile) review first.
-
-<div align="center">
-
-Built by [Code With Antonio](https://www.codewithantonio.com)
-
-</div>
