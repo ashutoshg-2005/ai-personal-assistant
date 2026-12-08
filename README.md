@@ -129,9 +129,11 @@ ALLOWED_EMAILS=
 DATABASE_URL=
 DATABASE_URL_UNPOOLED=
 
-# Gemini API key from aistudio.google.com (free tier). GEMINI_MODEL is optional
+# Gemini API key from aistudio.google.com (free tier). Optional: GEMINI_MODEL (default gemini-3.5-flash-lite)
+# and GEMINI_THINKING (minimal, low, medium or high; default minimal, the fastest)
 GOOGLE_GENERATIVE_AI_API_KEY=
 GEMINI_MODEL=
+GEMINI_THINKING=
 
 # Trigger.dev: the development key and the project ref
 TRIGGER_SECRET_KEY=
@@ -182,12 +184,19 @@ Telegram needs a public URL, so expose port 3000 with a tunnel like ngrok or clo
 ```bash
 curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
   -d "url=https://<your-tunnel>/telegram/webhook" \
-  -d "secret_token=$TELEGRAM_WEBHOOK_SECRET"
+  -d "secret_token=$TELEGRAM_WEBHOOK_SECRET" \
+  -d 'allowed_updates=["message","callback_query"]'
 ```
+
+`callback_query` delivers taps on the Approve and Cancel buttons the bot shows before adding a calendar event.
 
 For iMessage, set `https://<your-tunnel>/linq/webhook` as the `message.received` webhook in Linq.
 
 Send your bot a message, open the sign in link, sign in with Google, approve, and start chatting.
+
+**5. Calendar (optional)**
+
+Enable the Google Calendar API in the same Google Cloud project as your OAuth client. Sign-in asks for calendar access; a chat that was linked before can grant it at `/device/google`. The bot can then check your calendar, propose meetings (added only after you tap Approve, with invites emailed) and set reminders.
 
 ## Deployment
 

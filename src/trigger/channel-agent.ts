@@ -2,20 +2,77 @@ import * as Sentry from "@sentry/node";
 import { chat, defaultStorage, type AnyChannelConnector } from "@trigger.dev/sdk/ai";
 import { stepCountIs } from "ai";
 import { log } from "./log.js";
-import { chatModel, MODEL_ID } from "./model.js";
+import { chatModel, MODEL_ID, modelProviderOptions } from "./model.js";
 import { computerTools, computerToolsInstructions, type ComputerSurface } from "./computer-tools.js";
 import { webTools, webToolsInstructions } from "./web-tools.js";
+import { calendarTools, calendarToolsInstructions, describeProposal } from "./calendar-tools.js";
+import { reminderActionSchema, reminderTool, reminderToolInstructions } from "./reminders.js";
+
+// The approval message a channel shows when a turn pauses on a tool that needs the user's OK
+export const approvalText = (pending: { toolName: string; input?: unknown }[]) =>
+  pending.map((call) => describeProposal(call.toolName, call.input)).join("\n\n");
 
 // What a channel's surface() hands the agent: the computer tools' surface, plus who the chat
 // belongs to so errors, logs and AI spans can be attributed to the user
-export type ChannelSurface = ComputerSurface & { userId: string };
+export type ChannelSurface = ComputerSurface & {
+  userId: string;
+  // Optional live feedback while a turn runs: a "typing" indicator and the list of steps so far
+  typing?: () => Promise<void>;
+  // Posts the steps (no ref yet) or updates the message it posted; returns that message's ref
+  showSteps?: (text: string, ref?: string) => Promise<string>;
+};
+
+// How a tool call is shown to the user: plain words, no tool or vendor names
+const describeStep = (toolName: string, input: unknown): string => {
+  const args = (input ?? {}) as Record<string, unknown>;
+  const str = (value: unknown) => (typeof value === "string" ? value.slice(0, 80) : "");
+  switch (toolName) {
+    case "searchWeb":
+      return `Searching: ${str(args.query)}`;
+    case "readWebPage": {
+      try {
+        return `Reading ${new URL(String(args.url)).hostname}`;
+      } catch {
+        return "Reading a page";
+      }
+    }
+    case "findDataSources":
+    case "runDataSource":
+      return "Checking live listings";
+    case "inspectSavedResult":
+      return "Going through the results";
+    case "runCommand":
+      return "Working on the computer";
+    case "loadAttachment":
+      return `Opening ${str(args.filename) || "your file"}`;
+    case "viewFile":
+      return "Checking the output";
+    case "sendFile":
+      return "Sending the file";
+    case "computer":
+      return "Using an app on the computer";
+    case "listCalendarEvents":
+      return "Checking your calendar";
+    case "proposeCalendarEvent":
+      return "Asking you to approve";
+    case "createApprovedCalendarEvent":
+      return "Adding it to your calendar";
+    case "scheduleReminder":
+      return "Setting a reminder";
+    default:
+      return "Working on it";
+  }
+};
+
+// Telegram's typing indicator lasts about 5 seconds, so it is renewed until the turn ends
+const TYPING_INTERVAL_MS = 4_000;
 
 // The sandbox belongs to the user, so the same files are there whichever platform they
 // write from
 export const channelSurface = ({
   userId,
   ...surface
-}: Omit<ComputerSurface, "sandboxName"> & { userId: string }): ChannelSurface => ({
+}: Omit<ChannelSurface, "sandboxName">): ChannelSurface => ({
   sandboxName: `user-${userId}`,
   userId,
   ...surface,
@@ -41,9 +98,46 @@ export const channelAgent = <TId extends string>({
     // The platform's transcript snapshot: a run that boots after the previous one ended
     // loads the conversation from it, so the agent remembers the chat without a database
     storage: defaultStorage,
-    tools: { ...webTools, ...computerTools },
-    run: async ({ messages, tools, signal, streamText, channel: surface }) => {
-      const userId = (surface as Partial<ChannelSurface> | undefined)?.userId;
+    tools: { ...webTools, ...computerTools, ...calendarTools },
+    // A reminder coming due: hand the note to the model as a user-role message and run a turn, which
+    // answers into the chat the session is bound to
+    actionSchema: reminderActionSchema,
+    onAction: ({ action }) => {
+      chat.inject([{ role: "user", content: `[Reminder] ${action.note}` }]);
+      return chat.turn();
+    },
+    run: async ({ messages, tools, signal, streamText, chatId, channel: surface }) => {
+      const live = surface as Partial<ChannelSurface> | undefined;
+      const userId = live?.userId;
+
+      // Live feedback is best effort: a failed indicator or step update never fails the turn
+      const quietly = (work: () => Promise<void> | undefined) =>
+        Promise.resolve()
+          .then(work)
+          .catch((error) => log.warn("Live feedback failed", { error: String(error) }));
+      const typing = live?.typing;
+      void quietly(() => typing?.());
+      const typingTimer = typing
+        ? setInterval(() => void quietly(typing), TYPING_INTERVAL_MS)
+        : undefined;
+      const stopTyping = () => clearInterval(typingTimer);
+      signal?.addEventListener("abort", stopTyping);
+
+      // Updates run one at a time so an edit never races the message it edits
+      const steps: string[] = [];
+      let stepsRef: string | undefined;
+      let stepUpdates = Promise.resolve();
+      const addStep = (step: string) => {
+        const showSteps = live?.showSteps;
+        if (!showSteps || steps.at(-1) === step) return;
+        steps.push(step);
+        const text = steps.map((s) => `- ${s}`).join("\n");
+        stepUpdates = stepUpdates.then(() =>
+          quietly(async () => {
+            stepsRef = await showSteps(text, stepsRef);
+          })
+        );
+      };
       // Opaque user id only: shows up as the user on this turn's errors, logs and AI spans
       if (userId) Sentry.setUser({ id: userId });
       const attributes = {
@@ -63,15 +157,22 @@ export const channelAgent = <TId extends string>({
           `Today is ${new Date().toUTCString()}.`,
           webToolsInstructions,
           computerToolsInstructions,
+          calendarToolsInstructions,
+          reminderToolInstructions,
         ].join("\n\n"),
         messages,
-        tools,
+        tools: { ...tools, scheduleReminder: reminderTool(id, chatId) },
         abortSignal: signal,
         stopWhen: stepCountIs(40),
+        providerOptions: modelProviderOptions,
+        onChunk: ({ chunk }) => {
+          if (chunk.type === "tool-call") addStep(describeStep(chunk.toolName, chunk.input));
+        },
         // One record per turn, so token use and cost per user stay complete even where traces
         // aren't kept. Hitting the step cap (finish reason "tool-calls" at 40 steps) means the
         // turn was cut short
         onFinish: ({ totalUsage, steps, finishReason }) => {
+          stopTyping();
           log.info("Agent turn finished", {
             ...attributes,
             "gen_ai.response.finish_reasons": finishReason,
@@ -85,6 +186,7 @@ export const channelAgent = <TId extends string>({
         // A turn that errors mid-stream (model API failure, rate limit) doesn't fail the run: the
         // user just gets the channel's error message. Report it so it isn't silent
         onError: ({ error }) => {
+          stopTyping();
           Sentry.captureException(error, { tags: { "gen_ai.agent.name": id } });
           log.error("Agent turn failed", attributes);
         },

@@ -32,6 +32,11 @@ export const auth = betterAuth({
     google: {
       clientId: process.env.GOOGLE_CLIENT_ID!,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
+      // Calendar access for the assistant's calendar tools. Offline + consent returns a refresh token,
+      // so the agent can keep using the calendar after the hour-long access token expires
+      scope: ["https://www.googleapis.com/auth/calendar.events"],
+      accessType: "offline",
+      prompt: "consent",
     },
   },
   databaseHooks: {

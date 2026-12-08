@@ -94,13 +94,35 @@ devicePage.get("/", async (c) => {
   );
 });
 
+// For a chat that is already linked: signing in with Google again grants calendar access, which
+// Better Auth stores on the existing account. Only existing users can sign in (see ALLOWED_EMAILS)
+devicePage.get("/google", (c) =>
+  c.html(
+    <Page>
+      <h1>Connect your calendar</h1>
+      {c.req.query("done") ? (
+        <p>Done. Go back to your chat and try again.</p>
+      ) : (
+        <>
+          <p>Sign in with Google and allow calendar access so the assistant can plan meetings.</p>
+          <form method="post" action="/device/sign-in">
+            <button>Sign in with Google</button>
+          </form>
+        </>
+      )}
+    </Page>
+  )
+);
+
 devicePage.post("/sign-in", async (c) => {
   if (!sameOrigin(c.req.header("origin"))) return c.text("Forbidden", 403);
   const userCode = String((await c.req.parseBody()).user_code ?? "");
   const { headers, response } = await auth.api.signInSocial({
     body: {
       provider: "google",
-      callbackURL: `/device?user_code=${encodeURIComponent(userCode)}`,
+      callbackURL: userCode
+        ? `/device?user_code=${encodeURIComponent(userCode)}`
+        : "/device/google?done=1",
     },
     returnHeaders: true,
   });

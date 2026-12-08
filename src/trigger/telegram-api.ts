@@ -21,12 +21,31 @@ const callApi = async <T>(method: string, body: FormData | Record<string, unknow
   return result;
 };
 
-export const sendMessage = async (chatId: number, text: string) => {
+// A row of buttons under a message; each sends its callback data back as a callback_query update
+export type InlineButton = { text: string; callback_data: string };
+
+export const sendMessage = async (chatId: number, text: string, buttons?: InlineButton[]) => {
   const { message_id } = await callApi<{ message_id: number }>("sendMessage", {
     chat_id: chatId,
     text,
+    ...(buttons && { reply_markup: { inline_keyboard: [buttons] } }),
   });
   return message_id;
+};
+
+// Editing without reply_markup also removes the message's buttons
+export const editMessage = async (chatId: number, messageId: number, text: string) => {
+  await callApi("editMessageText", { chat_id: chatId, message_id: messageId, text });
+};
+
+// Stops the button's loading spinner in the user's app
+export const answerCallback = async (callbackQueryId: string) => {
+  await callApi("answerCallbackQuery", { callback_query_id: callbackQueryId });
+};
+
+// Shows "typing…" in the chat for about 5 seconds or until the bot's next message
+export const sendTyping = async (chatId: number) => {
+  await callApi("sendChatAction", { chat_id: chatId, action: "typing" });
 };
 
 // Bots can download files up to 20 MB and upload documents up to 50 MB, photos up to 10 MB

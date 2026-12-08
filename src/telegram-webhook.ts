@@ -3,12 +3,16 @@ import { Hono } from "hono";
 import { forwardToTrigger, gateInbound, secretMatches } from "./channel-gate.js";
 import { log } from "./log.js";
 
+type TelegramChatMessage = {
+  chat: { id: number; type: "private" | "group" | "supergroup" | "channel" };
+  from?: { id: number };
+};
+
 type TelegramUpdate = {
   update_id: number;
-  message?: {
-    chat: { id: number; type: "private" | "group" | "supergroup" | "channel" };
-    from?: { id: number };
-  };
+  message?: TelegramChatMessage;
+  // A tap on a button the bot posted (approvals). `from` is who tapped, `message` the bot's message
+  callback_query?: { from: { id: number }; message?: TelegramChatMessage };
 };
 
 const SECRET_HEADER = "x-telegram-bot-api-secret-token";
@@ -23,9 +27,11 @@ export const telegramWebhook = new Hono().post("/", async (c) => {
   }
 
   const update = await c.req.json<TelegramUpdate>();
-  const message = update.message;
+  // A button tap is gated on who tapped it, like a message is on who sent it
+  const sender = update.message?.from ?? update.callback_query?.from;
+  const chat = update.message?.chat ?? update.callback_query?.message?.chat;
   // Private chats only; other updates are acknowledged so Telegram doesn't redeliver them
-  if (!message?.from || message.chat.type !== "private") {
+  if (!sender || !chat || chat.type !== "private") {
     return c.body(null, 200);
   }
 
@@ -33,8 +39,8 @@ export const telegramWebhook = new Hono().post("/", async (c) => {
   try {
     gate = await gateInbound({
       platform: "telegram",
-      externalUserId: String(message.from.id),
-      chatId: String(message.chat.id),
+      externalUserId: String(sender.id),
+      chatId: String(chat.id),
     });
   } catch (error) {
     // Telegram redelivers on a non-2xx, so a database outage retries instead of dropping the message

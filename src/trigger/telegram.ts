@@ -1,6 +1,6 @@
 import { webhook, webhooks } from "@trigger.dev/sdk";
 import { chat } from "@trigger.dev/sdk/ai";
-import { channelAgent, channelSurface } from "./channel-agent.js";
+import { approvalText, channelAgent, channelSurface } from "./channel-agent.js";
 import { log } from "./log.js";
 import {
   channelFileUrls,
@@ -12,8 +12,12 @@ import {
   downloadFile,
   MAX_DOWNLOAD_BYTES,
   MAX_UPLOAD_BYTES,
+  answerCallback,
+  editMessage,
+  type InlineButton,
   sendFile,
   sendMessage,
+  sendTyping,
 } from "./telegram-api.js";
 
 type TelegramFile = {
@@ -25,6 +29,8 @@ type TelegramFile = {
 
 type TelegramMessage = {
   message_id: number;
+  // Unix seconds when the user sent it
+  date: number;
   chat: { id: number; type: "private" | "group" | "supergroup" | "channel" };
   from?: { id: number };
   text?: string;
@@ -40,6 +46,8 @@ type TelegramMessage = {
 type TelegramUpdate = {
   update_id: number;
   message?: TelegramMessage;
+  // A tap on an Approve or Cancel button the bot posted. `message` is the bot's message with the buttons
+  callback_query?: { id: string; data?: string; message?: TelegramMessage };
   // Added by the Hono webhook, which forwards only updates from Telegram users linked to an account
   userId?: string;
 };
@@ -65,6 +73,12 @@ export const telegramEndpoint = webhooks.endpoint.define({
 // Telegram rejects messages over 4096 characters
 const TELEGRAM_MAX_LENGTH = 4096;
 
+// Messages left unanswered by a failed or restarted run are replayed when the next run starts.
+// inbound runs when a message's turn starts, and an empty result drops the message, so a backlog
+// older than this is skipped instead of answered one by one
+// ponytail: age cutoff, not "newest only"; a message queued behind a very long turn is dropped too
+const STALE_AFTER_SECONDS = 120;
+
 // A Telegram message carries at most one file; albums arrive as one message per item
 const attachmentOf = (message: TelegramMessage): InboundAttachment | undefined => {
   const id = message.message_id;
@@ -87,6 +101,15 @@ const attachmentOf = (message: TelegramMessage): InboundAttachment | undefined =
 
 const fileUrls = channelFileUrls("telegram");
 
+const chatIdOf = (update: TelegramUpdate) =>
+  (update.message ?? update.callback_query?.message)!.chat.id;
+
+// Button callback data: "<a|d>:<toolCallId>", well under Telegram's 64-byte limit
+const decisionOf = (update: TelegramUpdate) => {
+  const match = /^([ad]):(.+)$/.exec(update.callback_query?.data ?? "");
+  return match ? { toolCallId: match[2]!, approved: match[1] === "a" } : null;
+};
+
 // One durable session per user, in their private chat: messages (text and files) become turns,
 // replies are posted back
 const telegramChannel = chat.channels.custom({
@@ -96,9 +119,18 @@ const telegramChannel = chat.channels.custom({
   // is how to start every user over with a fresh session
   key: "telegram-chat-{event.userId}",
   filter:
-    "event.userId != null && event.message.chat.type == 'private' && (event.message.text != null || event.message.caption != null || event.message.document != null || event.message.photo != null || event.message.audio != null || event.message.voice != null || event.message.video != null)",
+    "event.userId != null && (event.callback_query != null || (event.message != null && event.message.chat.type == 'private' && (event.message.text != null || event.message.caption != null || event.message.document != null || event.message.photo != null || event.message.audio != null || event.message.voice != null || event.message.video != null)))",
   inbound: (update) => {
-    const message = update.message!;
+    const message = update.message;
+    // A button tap that resolved nothing (an old or already used button) is not a message
+    if (!message) return "";
+    if (Date.now() / 1000 - message.date > STALE_AFTER_SECONDS) {
+      log.info("Skipped stale message", {
+        "channel.platform": "telegram",
+        "channel.event_id": update.update_id,
+      });
+      return "";
+    }
     const attachment = attachmentOf(message);
     return {
       message: toUserMessage({
@@ -111,13 +143,13 @@ const telegramChannel = chat.channels.custom({
       externalMessageId: String(message.message_id),
     };
   },
-  bind: (update) => ({ chatId: update.message!.chat.id, userId: update.userId! }),
+  bind: (update) => ({ chatId: chatIdOf(update), userId: update.userId! }),
   download: async (url) => {
     const fileId = fileUrls.fromUrl(url);
     return fileId === null ? null : { data: await downloadFile(fileId) };
   },
   surface: (ctx) => {
-    const chatId = ctx.handle?.chatId ?? ctx.event!.message!.chat.id;
+    const chatId = ctx.handle?.chatId ?? chatIdOf(ctx.event!);
     return channelSurface({
       userId: ctx.handle?.userId ?? ctx.event!.userId!,
       maxSendBytes: MAX_UPLOAD_BYTES,
@@ -125,14 +157,51 @@ const telegramChannel = chat.channels.custom({
       sendFile: async (file, caption) => {
         await sendFile(chatId, file, caption);
       },
+      typing: () => sendTyping(chatId),
+      // One message per turn, edited as steps are added, so the work shows without flooding the chat
+      showSteps: async (steps, ref) => {
+        const text = `Working on it:\n${steps}`.slice(0, TELEGRAM_MAX_LENGTH);
+        if (!ref) return String(await sendMessage(chatId, text));
+        await editMessage(chatId, Number(ref), text);
+        return ref;
+      },
     });
   },
   outbound: (reply) => (reply.text ? { text: reply.text } : null),
+  // An action that needs the user's OK pauses the turn: post what will happen, with two buttons
+  renderInteraction: (pending) => ({
+    text: approvalText(pending),
+    buttons: pending.slice(0, 1).flatMap(({ toolCallId }) => [
+      { text: "Approve", callback_data: `a:${toolCallId}` },
+      { text: "Cancel", callback_data: `d:${toolCallId}` },
+    ]),
+  }),
+  // Only the tapping user's own session receives the tap (the session key is their user id), so a
+  // tap can only resolve their own pending action
+  onInteraction: (update) => {
+    const decision = decisionOf(update);
+    return decision && { toolCallId: decision.toolCallId, output: { approved: decision.approved } };
+  },
+  // Swap the buttons for the outcome so they can't be tapped twice
+  finalizeInteraction: async (update) => {
+    const query = update.callback_query!;
+    const decision = decisionOf(update)!;
+    await answerCallback(query.id).catch(() => undefined);
+    if (query.message) {
+      await editMessage(
+        query.message.chat.id,
+        query.message.message_id,
+        `${query.message.text ?? ""}\n\n${decision.approved ? "Approved" : "Cancelled"}`
+      );
+    }
+  },
   send: async (message, ctx) => {
-    const chatId = ctx.handle?.chatId ?? ctx.event!.message!.chat.id;
+    const chatId = ctx.handle?.chatId ?? chatIdOf(ctx.event!);
+    const buttons = message.buttons as InlineButton[] | undefined;
+    const chunks = splitMessage(message.text, TELEGRAM_MAX_LENGTH);
     let messageId = 0;
-    for (const chunk of splitMessage(message.text, TELEGRAM_MAX_LENGTH)) {
-      messageId = await sendMessage(chatId, chunk);
+    for (const [i, chunk] of chunks.entries()) {
+      messageId = await sendMessage(chatId, chunk, i === chunks.length - 1 ? buttons : undefined);
     }
     return { ref: String(messageId) };
   },
@@ -151,7 +220,7 @@ export const telegramUnsupportedMessage = webhook({
   id: "telegram-unsupported-message",
   endpoint: telegramEndpoint,
   filter:
-    "event.userId != null && event.message.chat.type == 'private' && event.message.text == null && event.message.caption == null && event.message.document == null && event.message.photo == null && event.message.audio == null && event.message.voice == null && event.message.video == null",
+    "event.userId != null && event.message != null && event.message.chat.type == 'private' && event.message.text == null && event.message.caption == null && event.message.document == null && event.message.photo == null && event.message.audio == null && event.message.voice == null && event.message.video == null",
   onEvent: async ({ event }) => {
     log.info("Unsupported message type", {
       "channel.platform": "telegram",
