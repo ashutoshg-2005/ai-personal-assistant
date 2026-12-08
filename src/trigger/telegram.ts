@@ -199,10 +199,12 @@ const telegramChannel = chat.channels.custom({
     const rows = query.message.reply_markup?.inline_keyboard ?? [];
     const tapped = rows.find((row) => row.some((b) => b.callback_data === query.data));
     const label = tapped?.[0]?.text.replace(/^Approve/, "") ?? "";
+    const outcome = `\n\n${decision.approved ? "Approved" : "Cancelled"}${label}`;
     await editMessage(
       query.message.chat.id,
       query.message.message_id,
-      `${query.message.text ?? ""}\n\n${decision.approved ? "Approved" : "Cancelled"}${label}`,
+      // Keep the edit under Telegram's limit, or it fails and the buttons stay
+      (query.message.text ?? "").slice(0, TELEGRAM_MAX_LENGTH - outcome.length) + outcome,
       rows.filter((row) => row !== tapped)
     );
   },
