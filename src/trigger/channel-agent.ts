@@ -5,12 +5,22 @@ import { log } from "./log.js";
 import { chatModel, MODEL_ID, modelProviderOptions } from "./model.js";
 import { computerTools, computerToolsInstructions, type ComputerSurface } from "./computer-tools.js";
 import { webTools, webToolsInstructions } from "./web-tools.js";
-import { calendarTools, calendarToolsInstructions, describeProposal } from "./calendar-tools.js";
+import {
+  calendarTools,
+  calendarToolsInstructions,
+  describeProposal,
+  readOnlyCalendarInstructions,
+} from "./calendar-tools.js";
 import { reminderActionSchema, reminderTool, reminderToolInstructions } from "./reminders.js";
 
 // The approval message a channel shows when a turn pauses on a tool that needs the user's OK
 export const approvalText = (pending: { toolName: string; input?: unknown }[]) =>
-  pending.map((call) => describeProposal(call.toolName, call.input)).join("\n\n");
+  pending
+    .map((call, i) => {
+      const text = describeProposal(call.toolName, call.input);
+      return pending.length > 1 ? `${i + 1}. ${text}` : text;
+    })
+    .join("\n\n");
 
 // What a channel's surface() hands the agent: the computer tools' surface, plus who the chat
 // belongs to so errors, logs and AI spans can be attributed to the user
@@ -84,13 +94,19 @@ export const channelAgent = <TId extends string>({
   id,
   channel,
   platformName,
+  approvals,
 }: {
   id: TId;
   channel: AnyChannelConnector;
   // How the platform is named to the model, e.g. "Telegram" or "iMessage"
   platformName: string;
-}) =>
-  chat.agent({
+  // Whether the channel can show Approve/Cancel controls (renderInteraction + onInteraction). Without
+  // them, tools that wait on an approval could never finish, so they are left out
+  approvals: boolean;
+}) => {
+  const { proposeCalendarEvent, createApprovedCalendarEvent, ...readOnlyCalendarTools } =
+    calendarTools;
+  return chat.agent({
     id,
     channels: [channel],
     // Turns that work on files run many tool calls, well past the project's 5 minute default
@@ -98,7 +114,12 @@ export const channelAgent = <TId extends string>({
     // The platform's transcript snapshot: a run that boots after the previous one ended
     // loads the conversation from it, so the agent remembers the chat without a database
     storage: defaultStorage,
-    tools: { ...webTools, ...computerTools, ...calendarTools },
+    tools: {
+      ...webTools,
+      ...computerTools,
+      ...readOnlyCalendarTools,
+      ...(approvals && { proposeCalendarEvent, createApprovedCalendarEvent }),
+    },
     // A reminder coming due: hand the note to the model as a user-role message and run a turn, which
     // answers into the chat the session is bound to
     actionSchema: reminderActionSchema,
@@ -157,7 +178,7 @@ export const channelAgent = <TId extends string>({
           `Today is ${new Date().toUTCString()}.`,
           webToolsInstructions,
           computerToolsInstructions,
-          calendarToolsInstructions,
+          approvals ? calendarToolsInstructions : readOnlyCalendarInstructions,
           reminderToolInstructions,
         ].join("\n\n"),
         messages,
@@ -193,3 +214,4 @@ export const channelAgent = <TId extends string>({
       });
     },
   });
+};

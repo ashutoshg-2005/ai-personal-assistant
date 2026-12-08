@@ -129,6 +129,8 @@ export const linqAgent = channelAgent({
   id: "linq-agent",
   channel: linqChannel,
   platformName: "iMessage",
+  // The iMessage channel has no buttons, so it gets no tools that wait on an Approve tap
+  approvals: false,
 });
 
 // iMessage app cards and App Clips have no text or file to work with; say so instead of silently

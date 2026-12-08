@@ -47,7 +47,11 @@ type TelegramUpdate = {
   update_id: number;
   message?: TelegramMessage;
   // A tap on an Approve or Cancel button the bot posted. `message` is the bot's message with the buttons
-  callback_query?: { id: string; data?: string; message?: TelegramMessage };
+  callback_query?: {
+    id: string;
+    data?: string;
+    message?: TelegramMessage & { reply_markup?: { inline_keyboard: InlineButton[][] } };
+  };
   // Added by the Hono webhook, which forwards only updates from Telegram users linked to an account
   userId?: string;
 };
@@ -169,12 +173,16 @@ const telegramChannel = chat.channels.custom({
   },
   outbound: (reply) => (reply.text ? { text: reply.text } : null),
   // An action that needs the user's OK pauses the turn: post what will happen, with two buttons
+  // One row per pending action, numbered when there are several, so each can be answered
   renderInteraction: (pending) => ({
     text: approvalText(pending),
-    buttons: pending.slice(0, 1).flatMap(({ toolCallId }) => [
-      { text: "Approve", callback_data: `a:${toolCallId}` },
-      { text: "Cancel", callback_data: `d:${toolCallId}` },
-    ]),
+    buttons: pending.map(({ toolCallId }, i) => {
+      const n = pending.length > 1 ? ` ${i + 1}` : "";
+      return [
+        { text: `Approve${n}`, callback_data: `a:${toolCallId}` },
+        { text: `Cancel${n}`, callback_data: `d:${toolCallId}` },
+      ];
+    }),
   }),
   // Only the tapping user's own session receives the tap (the session key is their user id), so a
   // tap can only resolve their own pending action
@@ -182,22 +190,25 @@ const telegramChannel = chat.channels.custom({
     const decision = decisionOf(update);
     return decision && { toolCallId: decision.toolCallId, output: { approved: decision.approved } };
   },
-  // Swap the buttons for the outcome so they can't be tapped twice
+  // Swap the tapped row for the outcome so it can't be tapped twice; other pending rows stay
   finalizeInteraction: async (update) => {
     const query = update.callback_query!;
     const decision = decisionOf(update)!;
     await answerCallback(query.id).catch(() => undefined);
-    if (query.message) {
-      await editMessage(
-        query.message.chat.id,
-        query.message.message_id,
-        `${query.message.text ?? ""}\n\n${decision.approved ? "Approved" : "Cancelled"}`
-      );
-    }
+    if (!query.message) return;
+    const rows = query.message.reply_markup?.inline_keyboard ?? [];
+    const tapped = rows.find((row) => row.some((b) => b.callback_data === query.data));
+    const label = tapped?.[0]?.text.replace(/^Approve/, "") ?? "";
+    await editMessage(
+      query.message.chat.id,
+      query.message.message_id,
+      `${query.message.text ?? ""}\n\n${decision.approved ? "Approved" : "Cancelled"}${label}`,
+      rows.filter((row) => row !== tapped)
+    );
   },
   send: async (message, ctx) => {
     const chatId = ctx.handle?.chatId ?? chatIdOf(ctx.event!);
-    const buttons = message.buttons as InlineButton[] | undefined;
+    const buttons = message.buttons as InlineButton[][] | undefined;
     const chunks = splitMessage(message.text, TELEGRAM_MAX_LENGTH);
     let messageId = 0;
     for (const [i, chunk] of chunks.entries()) {
@@ -212,6 +223,7 @@ export const telegramAgent = channelAgent({
   id: "telegram-agent",
   channel: telegramChannel,
   platformName: "Telegram",
+  approvals: true,
 });
 
 // Stickers, locations, contacts and the like have no text or file to work with; say so instead of

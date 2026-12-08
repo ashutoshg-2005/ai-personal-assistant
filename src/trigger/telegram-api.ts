@@ -24,18 +24,28 @@ const callApi = async <T>(method: string, body: FormData | Record<string, unknow
 // A row of buttons under a message; each sends its callback data back as a callback_query update
 export type InlineButton = { text: string; callback_data: string };
 
-export const sendMessage = async (chatId: number, text: string, buttons?: InlineButton[]) => {
+export const sendMessage = async (chatId: number, text: string, buttonRows?: InlineButton[][]) => {
   const { message_id } = await callApi<{ message_id: number }>("sendMessage", {
     chat_id: chatId,
     text,
-    ...(buttons && { reply_markup: { inline_keyboard: [buttons] } }),
+    ...(buttonRows && { reply_markup: { inline_keyboard: buttonRows } }),
   });
   return message_id;
 };
 
-// Editing without reply_markup also removes the message's buttons
-export const editMessage = async (chatId: number, messageId: number, text: string) => {
-  await callApi("editMessageText", { chat_id: chatId, message_id: messageId, text });
+// Editing without buttonRows also removes the message's buttons
+export const editMessage = async (
+  chatId: number,
+  messageId: number,
+  text: string,
+  buttonRows?: InlineButton[][]
+) => {
+  await callApi("editMessageText", {
+    chat_id: chatId,
+    message_id: messageId,
+    text,
+    ...(buttonRows?.length && { reply_markup: { inline_keyboard: buttonRows } }),
+  });
 };
 
 // Stops the button's loading spinner in the user's app

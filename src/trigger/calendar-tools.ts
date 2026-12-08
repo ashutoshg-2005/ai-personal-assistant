@@ -84,6 +84,7 @@ export const describeProposal = (toolName: string, input: unknown) => {
     `- ${formatTime(p.start, p.timeZone)} to ${formatTime(p.end, p.timeZone)}${p.timeZone ? ` (${p.timeZone})` : ""}`,
     p.location && `- Where: ${p.location}`,
     p.attendees?.length && `- Invites will be emailed to: ${p.attendees.join(", ")}`,
+    p.description && `- Notes: ${p.description}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -132,6 +133,7 @@ export const calendarTools = {
       if (!res.ok) throw new Error(`Calendar list failed: ${res.status}`);
       const data = (await res.json()) as {
         timeZone?: string;
+        nextPageToken?: string;
         items?: {
           summary?: string;
           start?: { dateTime?: string; date?: string };
@@ -141,6 +143,10 @@ export const calendarTools = {
       };
       return {
         timeZone: data.timeZone,
+        // ponytail: first 50 events only; narrow the range rather than paging through a busy calendar
+        ...(data.nextPageToken && {
+          incomplete: "More events exist in this range. Use a narrower range before picking a free time.",
+        }),
         events: (data.items ?? []).map((e) => ({
           title: e.summary ?? "(no title)",
           start: e.start?.dateTime ?? e.start?.date,
@@ -203,4 +209,12 @@ You can read and add to the user's Google Calendar.
 - Never add an event without approval: call proposeCalendarEvent with the full details and stop. The user sees the details with Approve and Cancel buttons. If they approve, call createApprovedCalendarEvent with that call's id and confirm in one line. If they cancel, say so and ask what to change.
 - Use the calendar's time zone for times, unless the user says otherwise.
 - If calendar access isn't connected, send the user the link from the error and ask them to try again after.
+`.trim();
+
+// For channels without Approve buttons: the calendar can be read, not changed
+export const readOnlyCalendarInstructions = `
+## Calendar
+
+You can read the user's Google Calendar with listCalendarEvents, for example to find a free time. You can't add events on this platform; suggest the time and let the user add it.
+If calendar access isn't connected, send the user the link from the error and ask them to try again after.
 `.trim();

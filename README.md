@@ -215,6 +215,10 @@ Add these to the production environment of your project in Trigger.dev:
 ```bash
 DATABASE_URL=
 BETTER_AUTH_URL=   # your Vercel domain
+# Same values as on Vercel: the calendar tools refresh Google tokens through Better Auth
+BETTER_AUTH_SECRET=
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
 GOOGLE_GENERATIVE_AI_API_KEY=
 TELEGRAM_BOT_TOKEN=
 DAYTONA_API_KEY=
